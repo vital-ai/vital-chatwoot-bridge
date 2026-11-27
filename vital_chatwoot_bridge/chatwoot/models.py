@@ -4,7 +4,7 @@ Chatwoot webhook and API data models.
 
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Literal, Union
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ChatwootAccount(BaseModel):
@@ -33,7 +33,8 @@ class ChatwootWebhookEvent(BaseModel):
     """Chatwoot webhook event - matches actual Chatwoot webhook payload structure."""
     event: str = Field(..., description="Event type (e.g., 'message_created')")
     id: int = Field(..., description="Message ID as integer")
-    content: str = Field(..., description="Message content")
+    # null for a message that's only a photo, voice note or file
+    content: str = Field("", description="Message content")
     created_at: str = Field(..., description="Creation timestamp")
     message_type: Union[str, int] = Field(..., description="Message type (incoming/outgoing/template or 0/1/2)")
     content_type: str = Field(default="text", description="Content type (text, input_select, cards, form)")
@@ -45,6 +46,17 @@ class ChatwootWebhookEvent(BaseModel):
     inbox: Dict[str, Any] = Field(..., description="Inbox details")
     additional_attributes: Dict[str, Any] = Field(default_factory=dict, description="Additional attributes")
     private: bool = Field(default=False, description="Whether message is private")
+    attachments: List[Dict[str, Any]] = Field(default_factory=list, description="The message's attachments (file_type, ...)")
+
+    @field_validator("content", mode="before")
+    @classmethod
+    def _no_content(cls, v):
+        return "" if v is None else v
+
+    @field_validator("attachments", mode="before")
+    @classmethod
+    def _no_attachments(cls, v):
+        return [] if v is None else v
 
 
 class ChatwootInbox(BaseModel):

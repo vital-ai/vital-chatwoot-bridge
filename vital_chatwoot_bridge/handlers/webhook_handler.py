@@ -157,6 +157,10 @@ class WebhookHandler:
 
             if route.deliver == "platform":         # Celeste's channels: to vital-ai-api, never debounced or copied
                 return await deliver_to_platform(route, event_data)
+            if not (event_data.content or "").strip():
+                # only a photo, voice note or file: agents take text (before, such a message failed to parse)
+                logger.info(f"📎 WEBHOOK: message {event_data.id} has no text; not handed to {route.agent_id}")
+                return WebhookResponse(status="ignored", message="No text in the message").model_dump()
 
             inbox_mapping = route.mapping()
             agent_config = inbox_mapping.agent_config

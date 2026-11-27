@@ -194,3 +194,23 @@ def test_the_route_table_describes_platform_routes(wired):
     assert (d["deliver"], d["agent_id"], d["agent_url"], d["transport"]) == \
         ("platform", "vital-ai-api", "http://vital-ai-api:8000", "whatsapp")
     assert wired.table.get(3, "1").describe()["deliver"] == "agent"
+
+
+async def test_a_voice_note_alone_goes_with_its_kind_and_never_its_url(wired):
+    """Chatwoot sends a photo or voice note with no text as content null (planning_vital_ai_api 14 §3a step 4)."""
+    voice = {"id": 1, "file_type": "audio", "data_url": "https://chatwoot.test/rails/active_storage/x.ogg", "file_size": 9000}
+    photo = {"id": 2, "file_type": "image", "data_url": "https://chatwoot.test/rails/active_storage/y.jpg"}
+    out = await wired.handler.handle_webhook(whatsapp(901, content=None, attachments=[voice, photo]))
+    assert out["status"] == "processed"
+    body = wired.api.calls[0][2]
+    assert body["text"] == "" and body["attachments"] == [{"type": "audio"}, {"type": "image"}]
+    assert "chatwoot.test" not in json.dumps(body)
+    await wired.handler.handle_webhook(whatsapp(902))
+    assert "attachments" not in wired.api.calls[1][2]
+
+
+async def test_an_agent_route_skips_a_message_with_no_text(wired):
+    event = {**whatsapp(903, content=None, attachments=[{"file_type": "image"}]),
+             "conversation": {"id": 45, "inbox_id": 1, "channel": "Channel::Api"}, "inbox": {"id": 1}}
+    out = await wired.handler.handle_webhook(event)
+    assert out["status"] == "ignored" and not wired.api.calls

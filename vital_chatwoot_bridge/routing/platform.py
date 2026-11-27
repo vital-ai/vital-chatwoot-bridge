@@ -6,11 +6,13 @@ the answer back through this bridge's ``/replies``; so here a message is only pa
 
     POST {platform.url}/v1/channels/inbound
     {inbox, transport, sender, sender_name, chatwoot: {account_id, conversation_id, message_id, contact_id}, text, subject,
-     locale}
+     locale, attachments: [{type}]}
 
 with the route file's ``agent_auth`` token (the bridge's client in the app's realm). The sender is how the channel knows
 the person: the WhatsApp number in E.164 (``+`` and the ``waid``), the Telegram user id, or the email address. The locale
-is the Telegram user's language when there is one, else the route's.
+is the Telegram user's language when there is one, else the route's. Attachments go as their kinds only (``image``,
+``audio``, ``file``, ...; Chatwoot's ``file_type``): Celeste reads text only for now, so vital-ai-api answers the words and
+tells the member the rest didn't reach her (planning_vital_ai_api 14 §3a step 4). Their URLs are never passed on.
 
 vital-ai-api handles each Chatwoot message once, so a retry is always safe. A 503 or no answer is retried with the
 route's ``retries``; anything else it refuses (4xx) isn't. The outcome is reported like an agent's (``vital-ai-api`` as the
@@ -90,6 +92,9 @@ def inbound_body(route, event) -> Optional[Dict[str, Any]]:
     locale = locale_of(route, event)
     if locale:
         body["locale"] = str(locale)[:20]
+    kinds = [{"type": str(a.get("file_type") or "file")[:20]} for a in (event.attachments or []) if isinstance(a, dict)]
+    if kinds:
+        body["attachments"] = kinds[:20]
     name = (event.sender or {}).get("name")
     if name and str(name).strip():
         body["sender_name"] = str(name).strip()[:200]     # Telegram: shown to the member to confirm ("Is this you?")
