@@ -6,7 +6,7 @@ the answer back through this bridge's ``/replies``; so here a message is only pa
 
     POST {platform.url}/v1/channels/inbound
     {inbox, transport, sender, sender_name, chatwoot: {account_id, conversation_id, message_id, contact_id}, text, subject,
-     locale, attachments: [{type}], email: {message_id, in_reply_to, copied}}
+     locale, attachments: [{type}], email: {message_id, in_reply_to, copied, auth}}
 
 with the route file's ``agent_auth`` token (the bridge's client in the app's realm). The sender is how the channel knows
 the person: the WhatsApp number in E.164 (``+`` and the ``waid``), the Telegram user id, or the email address. The locale
@@ -16,7 +16,8 @@ tells the member the rest didn't reach her (planning_vital_ai_api 14 §3a step 4
 
 Email (planning_vital_ai_api 16 §4-§6): the text is only the member's new words (the quoted history and a signature cut),
 with the subject, the mail's Message-ID and In-Reply-To (so a reply to Celeste's own mail finds its conversation), and
-whether anyone was on cc. Mail from a machine (``noreply@``, ``mailer-daemon@``, ...) isn't passed on.
+whether anyone was on cc, and ``auth``: whether SPF or DKIM passed (``pass``/``fail``; absent when the Chatwoot doesn't
+keep the headers). Mail from a machine (``noreply@``, ``mailer-daemon@``, ...) and list or bulk mail isn't passed on.
 
 vital-ai-api handles each Chatwoot message once, so a retry is always safe. A 503 or no answer is retried with the
 route's ``retries``; anything else it refuses (4xx) isn't. The outcome is reported like an agent's (``vital-ai-api`` as the
@@ -91,6 +92,37 @@ def machine_sender(transport: str, sender: Optional[str]) -> bool:
     return transport == "email" and bool(sender) and bool(MACHINE_SENDERS.match(sender))
 
 
+def _headers(event) -> Dict[str, str]:
+    """The headers the fork keeps for judging the sender (vital-ai/chatwoot vital/mail-auth-headers): lower-cased names."""
+    email = (event.content_attributes or {}).get("email") or {}
+    h = email.get("headers") if isinstance(email, dict) else None
+    return {str(k).lower(): str(v) for k, v in h.items()} if isinstance(h, dict) else {}
+
+
+def list_mail(event) -> bool:
+    """A mailing list or bulk mail (List-Id, Precedence: bulk/list/junk): never answered (16 §5)."""
+    h = _headers(event)
+    return bool(h.get("list-id")) or h.get("precedence", "").strip().lower() in ("bulk", "list", "junk")
+
+
+_RESULT = re.compile(r"\b(spf|dkim)=(\w+)", re.IGNORECASE)
+
+
+def mail_auth(event) -> Optional[str]:
+    """``pass`` when SPF or DKIM passed as the receiving service checked them (Mailgun's headers, else
+    Authentication-Results), ``fail`` when they were checked and neither passed, None when nothing says (a Chatwoot
+    without the fork's change, or mail that didn't come through Mailgun)."""
+    h = _headers(event)
+    results = {k: v.strip().lower() for k, v in (("spf", h.get("x-mailgun-spf")), ("dkim", h.get("x-mailgun-dkim-check-result")))
+               if v}
+    if not results and h.get("authentication-results"):
+        for kind, value in _RESULT.findall(h["authentication-results"]):
+            results.setdefault(kind.lower(), value.lower())
+    if not results:
+        return None
+    return "pass" if "pass" in results.values() else "fail"
+
+
 def _email_text(email: dict, fallback: str) -> str:
     """Only the member's new words: Chatwoot's ``quoted`` version (EmailReplyTrimmer's output, the quoted history
     cut), from the text part, else the HTML part's; the message's content is the whole body, quotes and all (16 §4)."""
@@ -133,7 +165,8 @@ def inbound_body(route, event) -> Optional[Dict[str, Any]]:
         body["subject"] = str(subject)[:300]
     if route.transport == "email":
         email = {"message_id": email_attrs.get("message_id"), "in_reply_to": email_attrs.get("in_reply_to"),
-                 "copied": bool(email_attrs.get("cc"))}            # Celeste answers the member only (16 §6)
+                 "copied": bool(email_attrs.get("cc")),            # Celeste answers the member only (16 §6)
+                 "auth": mail_auth(event)}                          # SPF/DKIM: a failed check is an unknown sender (§5)
         body["email"] = {k: (str(v)[:998] if isinstance(v, str) else v) for k, v in email.items() if v not in (None, "")}
     locale = locale_of(route, event)
     if locale:
@@ -156,7 +189,7 @@ async def deliver_to_platform(route, event) -> Dict[str, Any]:
                               conversation_id=conversation_id, message_id=message_id, agent_id=route.agent_id,
                               status=status, attempts=attempts, error=error)
 
-    if machine_sender(route.transport, sender_of(route.transport, event)):
+    if machine_sender(route.transport, sender_of(route.transport, event)) or (route.transport == "email" and list_mail(event)):
         logger.info(f"🛰️  PLATFORM: message {message_id} is from a machine sender; not passed on")
         return WebhookResponse(status="ignored", message="machine sender").model_dump()
     body = inbound_body(route, event)
