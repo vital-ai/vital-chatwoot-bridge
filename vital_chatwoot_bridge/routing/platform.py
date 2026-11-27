@@ -10,8 +10,9 @@ the answer back through this bridge's ``/replies``; so here a message is only pa
 with the route file's ``agent_auth`` token (the bridge's client in the app's realm). The sender is how the channel knows
 the person: the WhatsApp number in E.164 (``+`` and the ``waid``), the Telegram user id, or the email address. The locale
 is the Telegram user's language when there is one, else the route's. Attachments go as their kinds only (``image``,
-``audio``, ``file``, ...; Chatwoot's ``file_type``): the assistant reads text only for now, so platform answers the words and
-tells the member the rest didn't reach her. Their URLs are never passed on.
+``audio``, ``file``, ...; Chatwoot's ``file_type``): the assistant reads text only, so platform answers the words and tells
+the member the rest didn't reach her. A photo also has its Chatwoot ``url``, so
+platform can keep it for the conversation in the app; nothing else's URL is passed on.
 
 Email: the text is only the member's new words (the quoted history and a signature cut),
 with the subject, the mail's Message-ID and In-Reply-To (so a reply to the assistant's own mail finds its conversation), and
@@ -170,7 +171,10 @@ def inbound_body(route, event) -> Optional[Dict[str, Any]]:
     locale = locale_of(route, event)
     if locale:
         body["locale"] = str(locale)[:20]
-    kinds = [{"type": str(a.get("file_type") or "file")[:20]} for a in (event.attachments or []) if isinstance(a, dict)]
+    kinds = [{"type": str(a.get("file_type") or "file")[:20],
+              # a photo's Chatwoot address, for platform to keep it for the app (it fetches only from Chatwoot)
+              **({"url": str(a["data_url"])[:2000]} if a.get("file_type") == "image" and a.get("data_url") else {})}
+             for a in (event.attachments or []) if isinstance(a, dict)]
     if kinds:
         body["attachments"] = kinds[:20]
     name = (event.sender or {}).get("name")
