@@ -214,3 +214,44 @@ async def test_an_agent_route_skips_a_message_with_no_text(wired):
              "conversation": {"id": 45, "inbox_id": 1, "channel": "Channel::Api"}, "inbox": {"id": 1}}
     out = await wired.handler.handle_webhook(event)
     assert out["status"] == "ignored" and not wired.api.calls
+
+
+def mail_reply(message_id=930, sender="cy@example.com", **email):
+    m = mail(message_id)
+    m["content"] = "Thanks! And April?\n\nOn Mon, Celeste wrote:\n> March is good for moving."
+    m["sender"] = {**m["sender"], "email": sender}
+    m["content_attributes"] = {"email": {
+        "subject": "Re: My November reading", "message_id": "<abc@mail.example.com>",
+        "in_reply_to": "<celeste-1@mail.starsign.ai>", "cc": ["friend@example.com"],
+        "text_content": {"full": "...", "reply": m["content"],
+                         "quoted": "Thanks! And April?\n\n-- \nCy Example\nAcme Ltd\n\nSent from my iPhone"},
+        **email}}
+    return m
+
+
+async def test_email_passes_only_the_new_words_and_the_thread(wired):
+    await wired.handler.handle_webhook(mail_reply())
+    body = wired.api.calls[0][2]
+    assert body["text"] == "Thanks! And April?"                       # no quoted history, no signature
+    assert body["subject"] == "Re: My November reading"
+    assert body["email"] == {"message_id": "<abc@mail.example.com>", "in_reply_to": "<celeste-1@mail.starsign.ai>",
+                             "copied": True}
+
+
+async def test_email_falls_back_to_the_html_part_then_the_content(wired):
+    await wired.handler.handle_webhook(mail_reply(931, text_content={}, html_content={"quoted": "From the HTML part"}))
+    await wired.handler.handle_webhook(mail_reply(932, text_content={}, html_content={}))
+    assert wired.api.calls[0][2]["text"] == "From the HTML part"
+    assert wired.api.calls[1][2]["text"].startswith("Thanks! And April?")
+
+
+@pytest.mark.parametrize("sender", ["noreply@shop.example", "no-reply@x.example", "Mailer-Daemon@mx.example",
+                                    "notifications+abc@github.example", "do-not-reply@bank.example"])
+async def test_mail_from_a_machine_is_never_passed_on(wired, sender):
+    out = await wired.handler.handle_webhook(mail_reply(940, sender=sender))
+    assert out["status"] == "ignored" and not wired.api.calls
+
+
+def test_a_person_isnt_taken_for_a_machine():
+    assert not platform.machine_sender("email", "noreen@example.com")
+    assert not platform.machine_sender("whatsapp", "+15550001111")

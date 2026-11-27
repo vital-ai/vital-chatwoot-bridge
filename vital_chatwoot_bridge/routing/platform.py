@@ -6,13 +6,17 @@ the answer back through this bridge's ``/replies``; so here a message is only pa
 
     POST {platform.url}/v1/channels/inbound
     {inbox, transport, sender, sender_name, chatwoot: {account_id, conversation_id, message_id, contact_id}, text, subject,
-     locale, attachments: [{type}]}
+     locale, attachments: [{type}], email: {message_id, in_reply_to, copied}}
 
 with the route file's ``agent_auth`` token (the bridge's client in the app's realm). The sender is how the channel knows
 the person: the WhatsApp number in E.164 (``+`` and the ``waid``), the Telegram user id, or the email address. The locale
 is the Telegram user's language when there is one, else the route's. Attachments go as their kinds only (``image``,
 ``audio``, ``file``, ...; Chatwoot's ``file_type``): Celeste reads text only for now, so vital-ai-api answers the words and
 tells the member the rest didn't reach her (planning_vital_ai_api 14 §3a step 4). Their URLs are never passed on.
+
+Email (planning_vital_ai_api 16 §4-§6): the text is only the member's new words (the quoted history and a signature cut),
+with the subject, the mail's Message-ID and In-Reply-To (so a reply to Celeste's own mail finds its conversation), and
+whether anyone was on cc. Mail from a machine (``noreply@``, ``mailer-daemon@``, ...) isn't passed on.
 
 vital-ai-api handles each Chatwoot message once, so a retry is always safe. A 503 or no answer is retried with the
 route's ``retries``; anything else it refuses (4xx) isn't. The outcome is reported like an agent's (``vital-ai-api`` as the
@@ -24,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Any, Dict, Optional
 
 import httpx
@@ -76,19 +81,60 @@ def locale_of(route, event) -> Optional[str]:
     return attrs.get("language_code") or route.locale
 
 
+#: senders that are machines, not people: never answered (Chatwoot itself already skips auto-replies and bounces by their
+#: headers, but keeps no List-Id or Precedence header to check; planning_vital_ai_api 16 §5)
+MACHINE_SENDERS = re.compile(r"^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|notifications?)([+._-].*)?@",
+                             re.IGNORECASE)
+
+
+def machine_sender(transport: str, sender: Optional[str]) -> bool:
+    return transport == "email" and bool(sender) and bool(MACHINE_SENDERS.match(sender))
+
+
+def _email_text(email: dict, fallback: str) -> str:
+    """Only the member's new words: Chatwoot's ``quoted`` version (EmailReplyTrimmer's output, the quoted history
+    cut), from the text part, else the HTML part's; the message's content is the whole body, quotes and all (16 §4)."""
+    for part in ("text_content", "html_content"):
+        v = (email.get(part) or {}).get("quoted") if isinstance(email.get(part), dict) else None
+        if isinstance(v, str) and v.strip():
+            return strip_signature(v)
+    return strip_signature(fallback)
+
+
+def strip_signature(text: str) -> str:
+    """The trimmer leaves a signature below "-- " (the standard delimiter) and the phones' "Sent from my ..." lines."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    for i, line in enumerate(lines):
+        if line.rstrip() == "--" and line.startswith("--"):
+            lines = lines[:i]
+            break
+    while lines and (not lines[-1].strip() or SENT_FROM.match(lines[-1].strip())):
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
+SENT_FROM = re.compile(r"^(sent from my |get outlook for |enviado desde mi |enviado do meu |從我的 |从我的 )", re.IGNORECASE)
+
+
 def inbound_body(route, event) -> Optional[Dict[str, Any]]:
     sender = sender_of(route.transport, event)
     if not sender:
         return None
     email_attrs = (event.content_attributes or {}).get("email") or {}
-    subject = email_attrs.get("subject") if isinstance(email_attrs, dict) else None
+    email_attrs = email_attrs if isinstance(email_attrs, dict) else {}
+    subject = email_attrs.get("subject")
     contact = (event.sender or {}).get("id")
+    text = _email_text(email_attrs, event.content or "") if route.transport == "email" else (event.content or "")
     body = {"inbox": route.inbox_name or str(route.inbox_id), "transport": route.transport, "sender": sender,
             "chatwoot": {"account_id": route.account_id, "conversation_id": int(event.conversation.get("id")),
                          "message_id": int(event.id), "contact_id": int(contact) if contact is not None else None},
-            "text": event.content or ""}
+            "text": text}
     if subject:
         body["subject"] = str(subject)[:300]
+    if route.transport == "email":
+        email = {"message_id": email_attrs.get("message_id"), "in_reply_to": email_attrs.get("in_reply_to"),
+                 "copied": bool(email_attrs.get("cc"))}            # Celeste answers the member only (16 §6)
+        body["email"] = {k: (str(v)[:998] if isinstance(v, str) else v) for k, v in email.items() if v not in (None, "")}
     locale = locale_of(route, event)
     if locale:
         body["locale"] = str(locale)[:20]
@@ -110,6 +156,9 @@ async def deliver_to_platform(route, event) -> Dict[str, Any]:
                               conversation_id=conversation_id, message_id=message_id, agent_id=route.agent_id,
                               status=status, attempts=attempts, error=error)
 
+    if machine_sender(route.transport, sender_of(route.transport, event)):
+        logger.info(f"🛰️  PLATFORM: message {message_id} is from a machine sender; not passed on")
+        return WebhookResponse(status="ignored", message="machine sender").model_dump()
     body = inbound_body(route, event)
     if body is None:
         logger.warning(f"🛰️  PLATFORM: message {message_id} in inbox {route.inbox_id} has no {route.transport} sender id")
