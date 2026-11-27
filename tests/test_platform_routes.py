@@ -146,6 +146,13 @@ async def test_unavailable_is_retried_and_a_refusal_is_not(wired):
     assert deliveries.get_reporter().health["vital-ai-api"].consecutive_failures == 4
 
 
+async def test_an_api_inbox_standing_in_for_whatsapp_gives_the_contacts_number(wired):
+    ev = whatsapp(908)
+    ev["conversation"]["contact_inbox"] = {"source_id": "5f0c3a52-9d1e-4c7a-8b5e-2a1f0c9d7e61"}
+    await wired.handler.handle_webhook(ev)
+    assert wired.api.calls[0][2]["sender"] == "+5511987654321"
+
+
 async def test_no_sender_id_is_reported_not_posted(wired):
     ev = whatsapp(904)
     ev["sender"].pop("phone_number")

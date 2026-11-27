@@ -53,8 +53,13 @@ def sender_of(transport: str, event) -> Optional[str]:
     attrs = sender.get("additional_attributes") or {}
     source = _contact_source(event.conversation or {})
     if transport == "whatsapp":
-        digits = (source or sender.get("phone_number") or "").lstrip("+")
-        return f"+{digits}" if digits.isdigit() else None
+        # WhatsApp's own inbox: the contact's source_id is the waid; an API inbox standing in for it (locally) has an id
+        # of its own there, and the number on the contact
+        for v in (source, sender.get("phone_number")):
+            digits = (v or "").lstrip("+")
+            if digits.isdigit():
+                return f"+{digits}"
+        return None
     if transport == "telegram":
         v = attrs.get("social_telegram_user_id") or source
         return str(v) if v not in (None, "") else None
