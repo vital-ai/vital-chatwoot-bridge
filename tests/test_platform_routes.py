@@ -255,3 +255,26 @@ async def test_mail_from_a_machine_is_never_passed_on(wired, sender):
 def test_a_person_isnt_taken_for_a_machine():
     assert not platform.machine_sender("email", "noreen@example.com")
     assert not platform.machine_sender("whatsapp", "+15550001111")
+
+
+def judged(**headers):
+    return mail_reply(950, headers=headers)
+
+
+@pytest.mark.parametrize("headers, auth", [
+    ({"x-mailgun-spf": "Pass", "x-mailgun-dkim-check-result": "Fail"}, "pass"),
+    ({"x-mailgun-spf": "SoftFail", "x-mailgun-dkim-check-result": "Fail"}, "fail"),
+    ({"authentication-results": "mx.mailgun.org; dkim=pass header.d=example.com; spf=neutral"}, "pass"),
+    ({"authentication-results": "mx; spf=fail smtp.mailfrom=example.com"}, "fail"),
+    ({}, None),
+])
+async def test_email_says_whether_the_sender_passed_spf_or_dkim(wired, headers, auth):
+    await wired.handler.handle_webhook(judged(**headers))
+    body = wired.api.calls[0][2]
+    assert body["email"].get("auth") == auth
+
+
+@pytest.mark.parametrize("headers", [{"list-id": "News <news.example.com>"}, {"precedence": "bulk"}, {"Precedence": "list"}])
+async def test_list_and_bulk_mail_is_never_passed_on(wired, headers):
+    out = await wired.handler.handle_webhook(judged(**headers))
+    assert out["status"] == "ignored" and not wired.api.calls
