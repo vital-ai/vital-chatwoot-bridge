@@ -2186,9 +2186,41 @@ MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 STATUSES = ("open", "pending", "resolved", "snoozed")
 
 
+REPLY_IMAGE_BYTES = 5 * 1024 * 1024        # WhatsApp's limit for an image, the smallest of the channels'
+REPLY_IMAGE_TYPES = ("image/png", "image/jpeg")
+
+
+class ReplyImageIn(BaseModel):
+    """An image sent with a reply (planning_starsign.ai 75 §4 A2-A3: a chart or a tarot draw), base64 in the JSON body."""
+    filename: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")
+    content_type: str
+    data: str = Field(min_length=1, max_length=REPLY_IMAGE_BYTES * 4 // 3 + 8)
+
+
 class ConversationMessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=50_000)
     content_attributes: Optional[Dict[str, Any]] = None
+    attachments: List[ReplyImageIn] = Field(default_factory=list, max_length=4)
+
+
+def _images(items: List[ReplyImageIn]) -> List[Any]:
+    """The reply's images as Chatwoot uploads: PNG or JPEG only, each within WhatsApp's 5 MB."""
+    import base64
+    import binascii
+
+    from vital_chatwoot_bridge.chatwoot.models import ChatwootAttachment
+    out = []
+    for a in items:
+        if a.content_type not in REPLY_IMAGE_TYPES:
+            raise HTTPException(status_code=422, detail=f"an image must be one of {', '.join(REPLY_IMAGE_TYPES)}")
+        try:
+            data = base64.b64decode(a.data, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(status_code=422, detail="an image's data isn't base64")
+        if len(data) > REPLY_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="an image is over 5 MB")
+        out.append(ChatwootAttachment(filename=a.filename, content_type=a.content_type, file_bytes=data))
+    return out
 
 
 class LabelsIn(BaseModel):
@@ -2215,6 +2247,7 @@ def _label(name: str) -> str:
 async def _write_message(conversation_id: int, body: ConversationMessageIn, private: bool, key: Optional[str]) -> Dict:
     account = _account_id()
     payload: Dict[str, Any] = {"content": body.content, "message_type": "outgoing", "private": private}
+    images = _images(body.attachments) if body.attachments and not private else None
     if body.content_attributes:
         payload["content_attributes"] = body.content_attributes
     if key:
@@ -2222,7 +2255,7 @@ async def _write_message(conversation_id: int, body: ConversationMessageIn, priv
 
     async def write():
         client = await get_chatwoot_client()
-        return await client.send_message_raw(account, conversation_id, payload)
+        return await client.send_message_raw(account, conversation_id, payload, attachments=images)
 
     kind = "note" if private else "reply"
     try:
@@ -2247,7 +2280,8 @@ async def add_reply(conversation_id: int, body: ConversationMessageIn,
                     idempotency_key: Optional[str] = Header(None, max_length=200),
                     user: AuthenticatedUser = Depends(get_current_user)):
     """A reply to the contact, sent by the conversation's inbox (by email for an email inbox). The inbox and contact come
-    from the conversation. With an Idempotency-Key it's never sent twice."""
+    from the conversation. With an Idempotency-Key it's never sent twice. ``attachments``: images sent with it (PNG or
+    JPEG, 5 MB each, at most 4); each channel sends them its own way (planning_starsign.ai 75 §4 A2)."""
     return SingleResponse(data=await _write_message(conversation_id, body, False, idempotency_key))
 
 
