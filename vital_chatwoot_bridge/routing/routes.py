@@ -33,6 +33,22 @@ A route file::
 In an API inbox (a contact form, say) a reply reaches the contact only if the route has ``from_email``: then each public
 reply is also emailed to the contact from that address, once (the message id is the idempotency key).
 
+**Routes to the platform** (``deliver: platform``): the inbox's incoming messages go to vital-ai-api rather than to an
+agent, for an app whose AI agent talks with members there (Celeste's WhatsApp, Telegram and email inboxes;
+planning_vital_ai_api/14). Each is posted to the file's ``platform.url`` + ``/v1/channels/inbound`` with the
+``agent_auth`` token, which vital-ai-api admits for that app. The route names its ``transport`` (how the sender is
+identified), and may name the inbox's ``locale`` for replies to senders not yet known::
+
+    platform:
+      url: http://vital-ai-api:8000
+    inboxes:
+      - inbox_id: 21
+        name: celeste_whatsapp
+        deliver: platform
+        transport: whatsapp
+        locale: es
+        retries: 3
+
 Pausing an inbox is separate runtime state (``routing/pauses.py``): reloading the routes never changes it.
 """
 
@@ -43,16 +59,18 @@ import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Literal, Optional, Tuple
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from vital_chatwoot_bridge.core.config import AgentConfig, Config, InboxMapping, get_settings
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_INTENT = "http://vital.ai/ontology/vital-aimp#AIMPIntentType_CHAT"
+TRANSPORTS = ("whatsapp", "telegram", "email", "line", "messenger", "instagram")
+PLATFORM_AGENT_ID = "vital-ai-api"          # how a platform route appears in reports, status and logs
 
 
 class RouteFileError(ValueError):
@@ -63,7 +81,10 @@ class InboxRouteSpec(BaseModel):
     inbox_id: str
     name: str = ""
     retries: int = Field(default=0, ge=0, le=10)
-    agent: AgentConfig
+    deliver: Literal["agent", "platform"] = "agent"
+    agent: Optional[AgentConfig] = None
+    transport: Optional[Literal[TRANSPORTS]] = None      # platform routes
+    locale: Optional[str] = Field(default=None, max_length=20)
     aimp_intent_type: str = DEFAULT_INTENT
     from_email: Optional[str] = None
     from_phone: Optional[str] = None
@@ -74,6 +95,17 @@ class InboxRouteSpec(BaseModel):
     def _as_text(cls, v):
         return str(v)
 
+    @model_validator(mode="after")
+    def _kind(self):
+        if self.deliver == "agent" and self.agent is None:
+            raise ValueError(f"inbox {self.inbox_id}: an agent route needs its agent")
+        if self.deliver == "platform":
+            if self.agent is not None:
+                raise ValueError(f"inbox {self.inbox_id}: a platform route has no agent")
+            if self.transport is None:
+                raise ValueError(f"inbox {self.inbox_id}: a platform route needs its transport")
+        return self
+
 
 class AgentAuthSpec(BaseModel):
     token_url: str
@@ -81,12 +113,23 @@ class AgentAuthSpec(BaseModel):
     client_secret_env: str = Field(pattern=r"^[A-Z][A-Z0-9_]*$")
 
 
+class PlatformSpec(BaseModel):
+    url: str = Field(pattern=r"^https?://")
+
+
 class RouteFileSpec(BaseModel):
     app: str = Field(min_length=1, max_length=64)
     chatwoot_account_id: int = Field(gt=0)
     bot: Optional[str] = None
     agent_auth: Optional[AgentAuthSpec] = None
+    platform: Optional[PlatformSpec] = None
     inboxes: List[InboxRouteSpec] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _platform(self):
+        if any(i.deliver == "platform" for i in self.inboxes) and not (self.platform and self.agent_auth):
+            raise ValueError("platform routes need platform.url and agent_auth (the token vital-ai-api admits)")
+        return self
 
 
 @dataclass(frozen=True)
@@ -95,7 +138,7 @@ class Route:
     inbox_id: str
     inbox_name: str
     app: Optional[str]
-    agent: AgentConfig
+    agent: Optional[AgentConfig]        # None for a platform route
     aimp_intent_type: str
     from_email: Optional[str]
     from_phone: Optional[str]
@@ -104,10 +147,18 @@ class Route:
     source: str                      # "settings", or the route file's path
     agent_auth: Optional[dict] = None   # token_url, client_id, client_secret_env
     reply_subject: Optional[str] = None
+    deliver: str = "agent"              # or "platform": to vital-ai-api, not an agent
+    transport: Optional[str] = None
+    locale: Optional[str] = None
+    platform_url: Optional[str] = None
 
     @property
     def key(self) -> Tuple[int, str]:
         return (self.account_id, self.inbox_id)
+
+    @property
+    def agent_id(self) -> str:
+        return self.agent.agent_id if self.agent is not None else PLATFORM_AGENT_ID
 
     def mapping(self) -> InboxMapping:
         """The route as the webhook handler's InboxMapping."""
@@ -116,8 +167,10 @@ class Route:
 
     def describe(self) -> dict:
         return {"account_id": self.account_id, "inbox_id": self.inbox_id, "inbox_name": self.inbox_name, "app": self.app,
-                "agent_id": self.agent.agent_id, "agent_url": self.agent.websocket_url,
-                "timeout_seconds": self.agent.timeout_seconds, "retries": self.retries, "source": self.source,
+                "deliver": self.deliver, "agent_id": self.agent_id,
+                "agent_url": self.agent.websocket_url if self.agent else self.platform_url,
+                "timeout_seconds": self.agent.timeout_seconds if self.agent else None, "retries": self.retries,
+                "source": self.source, **({"transport": self.transport} if self.transport else {}),
                 "agent_auth": {k: v for k, v in (self.agent_auth or {}).items() if k != "client_secret_env"} or None}
 
 
@@ -155,7 +208,9 @@ def load_route_files(paths: List[str]) -> Dict[Tuple[int, str], Route]:
                 raise RouteFileError(f"{path}: inbox {inbox.inbox_id} of account {spec.chatwoot_account_id} is routed twice")
             routes[key] = Route(spec.chatwoot_account_id, inbox.inbox_id, inbox.name, spec.app, inbox.agent,
                                 inbox.aimp_intent_type, inbox.from_email, inbox.from_phone, inbox.retries, spec.bot,
-                                str(path), spec.agent_auth.model_dump() if spec.agent_auth else None, inbox.reply_subject)
+                                str(path), spec.agent_auth.model_dump() if spec.agent_auth else None, inbox.reply_subject,
+                                inbox.deliver, inbox.transport, inbox.locale,
+                                spec.platform.url.rstrip("/") if spec.platform and inbox.deliver == "platform" else None)
     return routes
 
 

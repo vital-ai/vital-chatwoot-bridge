@@ -27,6 +27,7 @@ from vital_chatwoot_bridge.services.message_webhook import fire_message_event
 from vital_chatwoot_bridge.routing.agent_tokens import token_for
 from vital_chatwoot_bridge.routing.deliveries import get_reporter
 from vital_chatwoot_bridge.routing.pauses import get_pause_store
+from vital_chatwoot_bridge.routing.platform import deliver_to_platform
 from vital_chatwoot_bridge.routing.routes import get_route_table
 
 logger = logging.getLogger(__name__)
@@ -148,11 +149,14 @@ class WebhookHandler:
             paused = await get_pause_store().get(route.account_id, inbox_id)
             if paused:
                 logger.info(f"⏸️  WEBHOOK: inbox {inbox_id} of account {route.account_id} is paused: message "
-                            f"{event_data.id} not handed to {route.agent.agent_id}")
+                            f"{event_data.id} not handed to {route.agent_id}")
                 await get_reporter().report(app=route.app, account_id=route.account_id, inbox_id=inbox_id,
                                             conversation_id=event_data.conversation.get("id"), message_id=event_data.id,
-                                            agent_id=route.agent.agent_id, status="paused", attempts=0)
+                                            agent_id=route.agent_id, status="paused", attempts=0)
                 return WebhookResponse(status="ignored", message=f"Inbox {inbox_id} is paused").model_dump()
+
+            if route.deliver == "platform":         # Celeste's channels: to vital-ai-api, never debounced or copied
+                return await deliver_to_platform(route, event_data)
 
             inbox_mapping = route.mapping()
             agent_config = inbox_mapping.agent_config
@@ -766,7 +770,7 @@ class WebhookHandler:
             # Rebuild the inbox mapping from the routes
             route = get_route_table().get(last_payload.get("account_id") or _account_of(event_dict.get("account", {})),
                                           inbox_id)
-            if not route:
+            if not route or route.deliver == "platform":
                 logger.error(f"⏱️  DEBOUNCE-DRAIN: No agent mapping for inbox {inbox_id}")
                 return
             inbox_mapping = route.mapping()
