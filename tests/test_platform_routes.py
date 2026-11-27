@@ -196,15 +196,16 @@ def test_the_route_table_describes_platform_routes(wired):
     assert wired.table.get(3, "1").describe()["deliver"] == "agent"
 
 
-async def test_a_voice_note_alone_goes_with_its_kind_and_never_its_url(wired):
+async def test_a_voice_note_goes_with_its_kind_only_and_a_photo_with_its_address(wired):
     """Chatwoot sends a photo or voice note with no text as content null (planning_vital_ai_api 14 §3a step 4)."""
     voice = {"id": 1, "file_type": "audio", "data_url": "https://chatwoot.test/rails/active_storage/x.ogg", "file_size": 9000}
     photo = {"id": 2, "file_type": "image", "data_url": "https://chatwoot.test/rails/active_storage/y.jpg"}
     out = await wired.handler.handle_webhook(whatsapp(901, content=None, attachments=[voice, photo]))
     assert out["status"] == "processed"
     body = wired.api.calls[0][2]
-    assert body["text"] == "" and body["attachments"] == [{"type": "audio"}, {"type": "image"}]
-    assert "chatwoot.test" not in json.dumps(body)
+    assert body["text"] == "" and body["attachments"] == [
+        {"type": "audio"}, {"type": "image", "url": "https://chatwoot.test/rails/active_storage/y.jpg"}]
+    assert "x.ogg" not in json.dumps(body)                     # only a photo's address, for the app to keep it
     await wired.handler.handle_webhook(whatsapp(902))
     assert "attachments" not in wired.api.calls[1][2]
 
