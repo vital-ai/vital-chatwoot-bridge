@@ -5,7 +5,8 @@ planning_vital_ai_api/14). vital-ai-api finds the member, picks the conversation
 the answer back through this bridge's ``/replies``; so here a message is only passed on:
 
     POST {platform.url}/v1/channels/inbound
-    {inbox, transport, sender, chatwoot: {account_id, conversation_id, message_id, contact_id}, text, subject, locale}
+    {inbox, transport, sender, sender_name, chatwoot: {account_id, conversation_id, message_id, contact_id}, text, subject,
+     locale}
 
 with the route file's ``agent_auth`` token (the bridge's client in the app's realm). The sender is how the channel knows
 the person: the WhatsApp number in E.164 (``+`` and the ``waid``), the Telegram user id, or the email address. The locale
@@ -84,6 +85,9 @@ def inbound_body(route, event) -> Optional[Dict[str, Any]]:
     locale = locale_of(route, event)
     if locale:
         body["locale"] = str(locale)[:20]
+    name = (event.sender or {}).get("name")
+    if name and str(name).strip():
+        body["sender_name"] = str(name).strip()[:200]     # Telegram: shown to the member to confirm ("Is this you?")
     return body
 
 

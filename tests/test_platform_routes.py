@@ -114,7 +114,7 @@ async def test_a_whatsapp_message_goes_to_vital_ai_api_with_the_number_and_where
     assert url == "http://vital-ai-api:8000/v1/channels/inbound" and auth == "Bearer token-for-vital-chatwoot-bridge"
     assert body == {"inbox": "celeste_whatsapp", "transport": "whatsapp", "sender": "+5511987654321",
                     "chatwoot": {"account_id": 3, "conversation_id": 42, "message_id": 900, "contact_id": 5},
-                    "text": "Vou mudar de emprego?", "locale": "es"}
+                    "text": "Vou mudar de emprego?", "locale": "es", "sender_name": "Ana"}
     assert wired.reports[-1] | {} == {"app": "starsign", "account_id": 3, "inbox_id": "21", "conversation_id": 42,
                                       "message_id": 900, "agent_id": "vital-ai-api", "status": "delivered",
                                       "attempts": 1, "error": None}
@@ -123,7 +123,7 @@ async def test_a_whatsapp_message_goes_to_vital_ai_api_with_the_number_and_where
 async def test_telegram_sends_the_user_id_and_their_language(wired):
     await wired.handler.handle_webhook(telegram())
     body = wired.api.calls[0][2]
-    assert (body["transport"], body["sender"], body["locale"]) == ("telegram", "777001", "zh-hant")
+    assert (body["transport"], body["sender"], body["locale"], body["sender_name"]) == ("telegram", "777001", "zh-hant", "Bo")
 
 
 async def test_email_sends_the_address_and_the_subject(wired):
