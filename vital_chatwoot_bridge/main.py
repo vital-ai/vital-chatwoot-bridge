@@ -251,6 +251,21 @@ app.add_middleware(
 )
 
 
+def webhook_inbox(payload: dict) -> tuple:
+    """(account id, inbox id) of a Chatwoot webhook, for its signing secret. A message event has the inbox on its
+    ``conversation``; a conversation event (status changed, updated, resolved) is the conversation itself, so the inbox
+    is at the top (``inbox_id``, else ``inbox.id``). The inbox id is "" when the payload names none."""
+    conversation = payload.get("conversation")
+    inbox = conversation.get("inbox_id") if isinstance(conversation, dict) else None
+    if inbox in (None, ""):
+        inbox = payload.get("inbox_id")
+    if inbox in (None, "") and isinstance(payload.get("inbox"), dict):
+        inbox = payload["inbox"].get("id")
+    account = payload.get("account") if isinstance(payload.get("account"), dict) else {}
+    account_id = int(account["id"]) if str(account.get("id", "")).isdigit() else None
+    return account_id, "" if inbox in (None, "") else str(inbox)
+
+
 @app.post("/webhook/chatwoot")
 async def chatwoot_webhook(request: Request):
     """Handle incoming Chatwoot webhooks with signature verification."""
@@ -274,15 +289,9 @@ async def chatwoot_webhook(request: Request):
             raise HTTPException(status_code=400, detail="Invalid JSON payload")
         
         # Resolve the webhook secret: inbox_id → bot → access_token
-        inbox_id = None
-        conversation = payload.get("conversation", {})
-        if isinstance(conversation, dict):
-            inbox_id = str(conversation.get("inbox_id", ""))
-        
+        account_id, inbox_id = webhook_inbox(payload)
         webhook_secret = ""
         if inbox_id:
-            account = payload.get("account") or {}
-            account_id = int(account["id"]) if str(account.get("id", "")).isdigit() else None
             webhook_secret = get_route_table().webhook_secret(account_id, inbox_id) or ""
         
         if not webhook_secret and settings.enforce_webhook_signatures:

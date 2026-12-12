@@ -670,3 +670,45 @@ async def test_a_new_inbound_conversation_keeps_its_subject_for_the_emailed_repl
     assert made[-1]["additional_attributes"] == {"mail_subject": "Tu mensaje a soporte"}
     await mgmt._resolve_conversation(Client(), 3, 8, 5, "create_new")
     assert "additional_attributes" not in made[-1]
+
+
+# --- a webhook's signing secret: the inbox, wherever the event keeps it --------------------------------------------
+
+def test_the_webhook_s_inbox_is_found_on_message_and_conversation_events():
+    from vital_chatwoot_bridge.main import webhook_inbox
+    assert webhook_inbox({"event": "message_created", "account": {"id": 3}, "conversation": {"id": 42, "inbox_id": 12}}) == (3, "12")
+    # a conversation event is the conversation: its inbox at the top
+    assert webhook_inbox({"event": "conversation_status_changed", "account": {"id": 3}, "id": 42, "inbox_id": 12,
+                          "status": "resolved"}) == (3, "12")
+    assert webhook_inbox({"event": "conversation_updated", "account": {"id": "3"}, "inbox": {"id": 12}}) == (3, "12")
+    assert webhook_inbox({"event": "webwidget_triggered"}) == (None, "")
+
+
+def test_a_signed_conversation_event_is_accepted_and_a_badly_signed_one_refused(monkeypatch):
+    import hashlib, hmac, json as _json, time
+    from fastapi.testclient import TestClient
+    from vital_chatwoot_bridge import main
+
+    class Table:
+        def webhook_secret(self, account, inbox):
+            return "alpha-signing-key" if (account, inbox) == (3, "12") else None
+
+    class Handler:
+        async def handle_webhook(self, payload):
+            return {"status": "ignored", "message": f"Event type {payload['event']} not handled"}
+
+    monkeypatch.setattr(main, "get_route_table", lambda: Table())
+    monkeypatch.setattr(main, "webhook_handler", Handler())
+    monkeypatch.setattr(main.settings, "enforce_webhook_signatures", True)
+    body = _json.dumps({"event": "conversation_status_changed", "account": {"id": 3}, "id": 42, "inbox_id": 12,
+                        "status": "resolved"})
+    ts = str(int(time.time()))
+
+    def post(key):
+        sig = hmac.new(key.encode(), f"{ts}.{body}".encode(), hashlib.sha256).hexdigest()
+        return TestClient(main.app).post("/webhook/chatwoot", content=body, headers={
+            "Content-Type": "application/json", "X-Chatwoot-Signature": f"sha256={sig}", "X-Chatwoot-Timestamp": ts})
+
+    ok = post("alpha-signing-key")
+    assert ok.status_code == 200 and ok.json()["status"] == "ignored"
+    assert post("another-key").status_code == 401
