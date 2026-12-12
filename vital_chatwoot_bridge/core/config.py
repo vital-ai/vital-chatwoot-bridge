@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from vital_chatwoot_bridge.utils.env_parser import parse_env_tree, coerce_dict
 from vital_chatwoot_bridge.email.models import (
-    EmailTemplatesConfig, EmailTemplateDef, MailgunConfig,
+    EmailTemplatesConfig, EmailTemplateDef, MailgunConfig, SmtpConfig,
     GmailConfig, GmailSender, GmailTrackingConfig,
 )
 from vital_chatwoot_bridge.zoom.models import (
@@ -271,6 +271,9 @@ class Config:
             env_tree.get("mailgun", {})
         )
 
+        # -- SMTP (CW_BRIDGE__smtp__*): the API inboxes' emailed replies where Mailgun isn't configured --
+        self.smtp: Optional[SmtpConfig] = self._parse_smtp(env_tree.get("smtp", {}))
+
         # -- Email Templates (CW_BRIDGE__email_templates__*) --
         self.email_templates: Optional[EmailTemplatesConfig] = self._parse_email_templates(
             env_tree.get("email_templates", {})
@@ -418,6 +421,20 @@ class Config:
             return config
         except Exception as e:
             logger.error(f"❌ CONFIG: Failed to parse Mailgun config: {e}")
+            return None
+
+    @staticmethod
+    def _parse_smtp(tree: Dict[str, Any]) -> Optional[SmtpConfig]:
+        """Build SmtpConfig from CW_BRIDGE__smtp__* env vars; None without a host."""
+        if not isinstance(tree, dict) or not tree.get("host"):
+            return None
+        try:
+            config = SmtpConfig(**tree)
+            logger.info(f"📧 CONFIG: SMTP configured — host={config.host}:{config.port}, "
+                        f"from={config.from_email or 'the route'}")
+            return config
+        except Exception as e:
+            logger.error(f"❌ CONFIG: Failed to parse SMTP config: {type(e).__name__}")
             return None
 
     @staticmethod

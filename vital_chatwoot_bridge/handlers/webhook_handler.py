@@ -155,7 +155,7 @@ class WebhookHandler:
                                             agent_id=route.agent_id, status="paused", attempts=0)
                 return WebhookResponse(status="ignored", message=f"Inbox {inbox_id} is paused").model_dump()
 
-            if route.deliver == "platform":         # the assistant's channels: to platform, never debounced or copied
+            if route.deliver == "platform":         # to the app's platform, never debounced or copied
                 return await deliver_to_platform(route, event_data)
             if not (event_data.content or "").strip():
                 # only a photo, voice note or file: agents take text (before, such a message failed to parse)
@@ -919,29 +919,36 @@ class WebhookHandler:
 
     async def _email_api_inbox_reply(self, event_data: ChatwootWebhookEvent) -> Optional[Dict[str, Any]]:
         """An API inbox (a contact form, say) has no channel back to the contact, so a public reply there is emailed
-        from the route's ``from_email``, once per message. None when this message isn't such a reply."""
+        from the route's ``from_email``, once per message: through Mailgun, else SMTP (which may send as its own
+        ``from_email`` instead). None when this message isn't such a reply."""
         conversation = event_data.conversation or {}
         if conversation.get("channel") != "Channel::Api" or not (event_data.content or "").strip():
             return None
         inbox_id = str(conversation.get("inbox_id") or (event_data.inbox or {}).get("id") or "")
         route = get_route_table().get(_account_of(event_data.account), inbox_id)
-        mailgun = self.settings.mailgun
+        mailgun, smtp = self.settings.mailgun, getattr(self.settings, "smtp", None)
         if route is None or not route.from_email:
             return None
         contact = ((conversation.get("meta") or {}).get("sender") or {})
         to = contact.get("email")
-        if not to or mailgun is None:
+        if not to or (mailgun is None and smtp is None):
             logger.warning(f"reply {event_data.id} in API inbox {inbox_id} not emailed: "
-                           f"{'no address for the contact' if not to else 'Mailgun is not configured'}")
+                           f"{'no address for the contact' if not to else 'neither Mailgun nor SMTP is configured'}")
             return WebhookResponse(status="ignored", message="reply not emailed").model_dump()
         mail_subject = (conversation.get("additional_attributes") or {}).get("mail_subject")
         subject = f"Re: {mail_subject}" if mail_subject else (route.reply_subject or f"Re: your message to {route.inbox_name}")
 
         async def send():
-            from vital_chatwoot_bridge.integrations.mailgun_client import MailgunClient
-            async with MailgunClient(mailgun) as mg:
-                return await mg.send_email(to=to, subject=subject, text=event_data.content, from_email=route.from_email,
-                                           reply_to=route.from_email)
+            if mailgun is not None:
+                from vital_chatwoot_bridge.integrations.mailgun_client import MailgunClient
+                async with MailgunClient(mailgun) as mg:
+                    return await mg.send_email(to=to, subject=subject, text=event_data.content,
+                                               from_email=route.from_email, reply_to=route.from_email)
+            from vital_chatwoot_bridge.integrations.smtp_client import SmtpClient
+            sender = smtp.from_email or route.from_email
+            async with SmtpClient(smtp) as mail:
+                return await mail.send_email(to=to, subject=subject, text=event_data.content, from_email=sender,
+                                             reply_to=sender)
 
         from vital_chatwoot_bridge.routing.idempotency import InProgress, get_idempotency_store
         try:

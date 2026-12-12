@@ -1,5 +1,5 @@
-"""Platform routes (``deliver: platform``): an inbox's incoming messages go to platform's /v1/channels/inbound, not
-to an agent. platform and the token are fakes here."""
+"""Platform routes (``deliver: platform``): an inbox's incoming messages go to the platform's /v1/channels/inbound, not
+to an agent. The platform and the token are fakes here."""
 
 import asyncio
 import json
@@ -29,7 +29,7 @@ inboxes:
 
 
 class Platform:
-    """platform's POST /v1/channels/inbound."""
+    """The platform's POST /v1/channels/inbound."""
 
     def __init__(self):
         self.calls, self.answers = [], []
@@ -197,7 +197,7 @@ def test_the_route_table_describes_platform_routes(wired):
 
 
 async def test_a_voice_note_goes_with_its_kind_only_and_a_photo_with_its_address(wired):
-    """Chatwoot sends a photo or voice note with no text as content null."""
+    """Chatwoot sends a photo or voice note with no text as content null ."""
     voice = {"id": 1, "file_type": "audio", "data_url": "https://chatwoot.test/rails/active_storage/x.ogg", "file_size": 9000}
     photo = {"id": 2, "file_type": "image", "data_url": "https://chatwoot.test/rails/active_storage/y.jpg"}
     out = await wired.handler.handle_webhook(whatsapp(901, content=None, attachments=[voice, photo]))
@@ -219,7 +219,7 @@ async def test_an_agent_route_skips_a_message_with_no_text(wired):
 
 def mail_reply(message_id=930, sender="cy@example.com", **email):
     m = mail(message_id)
-    m["content"] = "Thanks! And April?\n\nOn Mon, the assistant wrote:\n> March is good for moving."
+    m["content"] = "Thanks! And April?\n\nOn Mon, Assistant wrote:\n> March is good for moving."
     m["sender"] = {**m["sender"], "email": sender}
     m["content_attributes"] = {"email": {
         "subject": "Re: My November reading", "message_id": "<abc@mail.example.com>",

@@ -582,6 +582,52 @@ inboxes:
     assert (await handler.handle_webhook(outgoing(message_id=953, email=None)))["message"] == "reply not emailed"
 
 
+async def test_without_mailgun_a_reply_in_an_api_inbox_is_emailed_by_smtp_as_its_sender(handler, multi, monkeypatch):
+    """With smtp.from_email set, the reply goes as that address (and replies come back to it), not the route's."""
+    (multi.files / "gamma").mkdir()
+    (multi.files / "gamma" / "chatwoot_bridge.yml").write_text("""
+app: gamma
+chatwoot_account_id: 5
+inboxes:
+  - {inbox_id: 8, name: form, from_email: help@gamma.test, reply_subject: Your message to gamma,
+     agent: {agent_id: gamma-support, websocket_url: "ws://gamma-agent/ws"}}
+""")
+    routes.set_route_table(RouteTable(settings(files=[str(multi.files)], tokens={3: "t3", 4: "t4", 5: "t5"})))
+    from vital_chatwoot_bridge.email.models import SmtpConfig
+    from vital_chatwoot_bridge.integrations import smtp_client
+    sent = []
+
+    def _send(self, msg, sender, recipients):
+        sent.append((msg, sender, recipients))
+
+    monkeypatch.setattr(smtp_client.SmtpClient, "_send", _send)
+    monkeypatch.setattr(handler.settings, "mailgun", None)
+    monkeypatch.setattr(handler.settings, "smtp", SmtpConfig(host="smtp.test", username="u", password="p",
+                                                             from_email="support@test.gamma.test"))
+    out = await handler.handle_webhook(outgoing(message_id=960))
+    assert out["message"] == "reply emailed"
+    [(msg, sender, recipients)] = sent
+    assert (sender, recipients) == ("support@test.gamma.test", ["m@example.com"])
+    assert (msg["From"], msg["To"], msg["Reply-To"], msg["Subject"]) == (
+        "support@test.gamma.test", "m@example.com", "support@test.gamma.test", "Your message to gamma")
+    assert msg.get_content().strip() == "Your plan is active again." and msg["Message-ID"].endswith("@test.gamma.test>")
+    await handler.handle_webhook(outgoing(message_id=960))                          # Chatwoot sent the event again
+    assert len(sent) == 1
+    monkeypatch.setattr(handler.settings, "smtp", SmtpConfig(host="smtp.test"))     # no override: the route's address
+    await handler.handle_webhook(outgoing(message_id=961))
+    assert sent[-1][1] == "help@gamma.test"
+    monkeypatch.setattr(handler.settings, "smtp", None)
+    assert (await handler.handle_webhook(outgoing(message_id=962)))["message"] == "reply not emailed"
+
+
+def test_smtp_settings_come_from_the_environment(monkeypatch):
+    from vital_chatwoot_bridge.core.config import Config as S
+    assert S._parse_smtp({}) is None and S._parse_smtp({"port": "587"}) is None
+    c = S._parse_smtp({"host": "smtp.example.test", "port": "587", "username": "u", "password": "p",
+                       "starttls": "true", "from_email": "support@example.test"})
+    assert (c.host, c.port, c.starttls, c.from_email) == ("smtp.example.test", 587, True, "support@example.test")
+
+
 async def test_an_emailed_reply_without_a_subject_uses_the_configured_one(handler, monkeypatch):
     from vital_chatwoot_bridge.email.models import MailgunConfig
     from vital_chatwoot_bridge.integrations import mailgun_client

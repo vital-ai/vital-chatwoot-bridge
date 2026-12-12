@@ -1,7 +1,8 @@
-"""Platform routes (``deliver: platform``): an inbox's incoming messages go to platform, not to an agent.
+"""Platform routes (``deliver: platform``): an inbox's incoming messages go to the app's platform, not to an agent.
 
-For an app whose AI agent talks with members on their own messaging apps (WhatsApp, Telegram and email inboxes). platform finds the member, picks the conversation, charges and runs the turn, and posts
-the answer back through this bridge's ``/replies``; so here a message is only passed on:
+For an app whose AI agent talks with members on their own messaging apps (WhatsApp, Telegram and email inboxes). The
+platform finds the member, picks the conversation, charges and runs the turn, and posts the answer back through this
+bridge's ``/replies``; so here a message is only passed on:
 
     POST {platform.url}/v1/channels/inbound
     {inbox, transport, sender, sender_name, chatwoot: {account_id, conversation_id, message_id, contact_id}, text, subject,
@@ -10,16 +11,16 @@ the answer back through this bridge's ``/replies``; so here a message is only pa
 with the route file's ``agent_auth`` token (the bridge's client in the app's realm). The sender is how the channel knows
 the person: the WhatsApp number in E.164 (``+`` and the ``waid``), the Telegram user id, or the email address. The locale
 is the Telegram user's language when there is one, else the route's. Attachments go as their kinds only (``image``,
-``audio``, ``file``, ...; Chatwoot's ``file_type``): the assistant reads text only, so platform answers the words and tells
-the member the rest didn't reach her. A photo also has its Chatwoot ``url``, so
-platform can keep it for the conversation in the app; nothing else's URL is passed on.
+``audio``, ``file``, ...; Chatwoot's ``file_type``): an agent that reads text only can answer the words and tell the
+member the rest didn't reach it. A photo also has its Chatwoot ``url``, so the platform can keep it for the conversation
+in the app; nothing else's URL is passed on.
 
 Email: the text is only the member's new words (the quoted history and a signature cut),
-with the subject, the mail's Message-ID and In-Reply-To (so a reply to the assistant's own mail finds its conversation), and
+with the subject, the mail's Message-ID and In-Reply-To (so a reply to the agent's own mail finds its conversation), and
 whether anyone was on cc, and ``auth``: whether SPF or DKIM passed (``pass``/``fail``; absent when the Chatwoot doesn't
 keep the headers). Mail from a machine (``noreply@``, ``mailer-daemon@``, ...) and list or bulk mail isn't passed on.
 
-platform handles each Chatwoot message once, so a retry is always safe. A 503 or no answer is retried with the
+The platform handles each Chatwoot message once, so a retry is always safe. A 503 or no answer is retried with the
 route's ``retries``; anything else it refuses (4xx) isn't. The outcome is reported like an agent's (``platform`` as the
 agent), so a failed one shows in the delivery reports and can be retried from there. Messages from these inboxes are
 never debounced (each has its own Chatwoot id) and never copied to the message-event webhook.
@@ -56,7 +57,7 @@ def _contact_source(conversation: dict) -> Optional[str]:
 
 
 def sender_of(transport: str, event) -> Optional[str]:
-    """How the channel knows the sender, as platform's channel identities record it."""
+    """How the channel knows the sender, as the platform's channel identities record it."""
     sender = event.sender or {}
     attrs = sender.get("additional_attributes") or {}
     source = _contact_source(event.conversation or {})
@@ -83,7 +84,7 @@ def locale_of(route, event) -> Optional[str]:
 
 
 #: senders that are machines, not people: never answered (Chatwoot itself already skips auto-replies and bounces by their
-#: headers, but keeps no List-Id or Precedence header to check; )
+#: headers, but keeps no List-Id or Precedence header to check)
 MACHINE_SENDERS = re.compile(r"^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|notifications?)([+._-].*)?@",
                              re.IGNORECASE)
 
@@ -165,14 +166,14 @@ def inbound_body(route, event) -> Optional[Dict[str, Any]]:
         body["subject"] = str(subject)[:300]
     if route.transport == "email":
         email = {"message_id": email_attrs.get("message_id"), "in_reply_to": email_attrs.get("in_reply_to"),
-                 "copied": bool(email_attrs.get("cc")),            # the assistant answers the member only
+                 "copied": bool(email_attrs.get("cc")),            # the agent answers the member only
                  "auth": mail_auth(event)}                          # SPF/DKIM: a failed check is an unknown sender
         body["email"] = {k: (str(v)[:998] if isinstance(v, str) else v) for k, v in email.items() if v not in (None, "")}
     locale = locale_of(route, event)
     if locale:
         body["locale"] = str(locale)[:20]
     kinds = [{"type": str(a.get("file_type") or "file")[:20],
-              # a photo's Chatwoot address, for platform to keep it for the app (it fetches only from Chatwoot)
+              # a photo's Chatwoot address, for the platform to keep it for the app (it fetches only from Chatwoot)
               **({"url": str(a["data_url"])[:2000]} if a.get("file_type") == "image" and a.get("data_url") else {})}
              for a in (event.attachments or []) if isinstance(a, dict)]
     if kinds:
@@ -228,4 +229,4 @@ async def deliver_to_platform(route, event) -> Dict[str, Any]:
         if attempt < route.retries:
             await asyncio.sleep(min(2 ** attempt, 10))
     await report("failed", attempts, error)
-    return WebhookResponse(status="error", message="platform didn't take the message").model_dump()
+    return WebhookResponse(status="error", message="the platform didn't take the message").model_dump()

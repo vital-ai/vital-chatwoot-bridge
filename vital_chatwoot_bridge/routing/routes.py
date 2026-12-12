@@ -33,9 +33,10 @@ A route file::
 In an API inbox (a contact form, say) a reply reaches the contact only if the route has ``from_email``: then each public
 reply is also emailed to the contact from that address, once (the message id is the idempotency key).
 
-**Routes to the platform** (``deliver: platform``): the inbox's incoming messages go to platform rather than to an
-agent, for an app whose AI agent talks with members there (WhatsApp, Telegram and email inboxes). Each is posted to the file's ``platform.url`` + ``/v1/channels/inbound`` with the
-``agent_auth`` token, which platform admits for that app. The route names its ``transport`` (how the sender is
+**Routes to the platform** (``deliver: platform``): the inbox's incoming messages go to the app's platform rather than
+to an agent, for an app whose AI agent talks with members there (WhatsApp, Telegram and email inboxes). Each is posted
+to the file's ``platform.url`` + ``/v1/channels/inbound`` with the ``agent_auth`` token, which the platform admits for
+that app. The route names its ``transport`` (how the sender is
 identified), and may name the inbox's ``locale`` for replies to senders not yet known::
 
     platform:
@@ -127,7 +128,7 @@ class RouteFileSpec(BaseModel):
     @model_validator(mode="after")
     def _platform(self):
         if any(i.deliver == "platform" for i in self.inboxes) and not (self.platform and self.agent_auth):
-            raise ValueError("platform routes need platform.url and agent_auth (the token platform admits)")
+            raise ValueError("platform routes need platform.url and agent_auth (the token the platform admits)")
         return self
 
 
@@ -146,7 +147,7 @@ class Route:
     source: str                      # "settings", or the route file's path
     agent_auth: Optional[dict] = None   # token_url, client_id, client_secret_env
     reply_subject: Optional[str] = None
-    deliver: str = "agent"              # or "platform": to platform, not an agent
+    deliver: str = "agent"              # or "platform": to the app's platform, not an agent
     transport: Optional[str] = None
     locale: Optional[str] = None
     platform_url: Optional[str] = None

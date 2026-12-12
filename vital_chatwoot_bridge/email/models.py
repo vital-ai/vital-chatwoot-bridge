@@ -16,6 +16,19 @@ class MailgunConfig(BaseModel):
                                description="Subject of an agent's emailed reply when the member's message had none")
 
 
+class SmtpConfig(BaseModel):
+    """An SMTP server for the replies emailed from an API inbox, where Mailgun isn't configured. ``from_email``,
+    when set, sends as that address instead of the route's (for a mail server that accepts only its own senders);
+    replies to it go there too."""
+    host: str = Field(..., description="SMTP host (e.g. smtp.example.com)")
+    port: int = Field(default=587, description="SMTP port")
+    username: str = Field(default="", description="SMTP login, if the server needs one")
+    password: str = Field(default="", description="SMTP password")
+    starttls: bool = Field(default=True, description="Upgrade the connection with STARTTLS (required with a login)")
+    from_email: str = Field(default="", description="Send as this address instead of the route's from_email")
+    timeout: float = Field(default=30.0, description="Connection timeout in seconds")
+
+
 class EmailTemplateDef(BaseModel):
     """Definition of a single email template."""
     s3_key: str = Field(..., description="S3 object key for the .html.j2 file")

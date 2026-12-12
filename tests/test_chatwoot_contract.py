@@ -109,7 +109,7 @@ def test_notes_and_replies_are_written_once(bridge, conversation):
 
 
 def test_a_reply_with_an_image(bridge, conversation):
-    """An image goes with the reply as an uploaded image."""
+    """An image goes with the reply as an upload."""
     import base64
     import zlib
     c, account, _ = bridge
@@ -118,8 +118,8 @@ def test_a_reply_with_an_image(bridge, conversation):
     png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
            + len(zlib.compress(raw)).to_bytes(4, "big") + b"IDAT" + zlib.compress(raw)
            + zlib.crc32(b"IDAT" + zlib.compress(raw)).to_bytes(4, "big") + b"\x00\x00\x00\x00IEND\xaeB`\x82")
-    sent = c.post(f"{url}/replies", json={"content": "Your chart", "attachments": [
-        {"filename": "chart.png", "content_type": "image/png", "data": base64.b64encode(png).decode()}]}).json()["data"]
+    sent = c.post(f"{url}/replies", json={"content": "Here it is", "attachments": [
+        {"filename": "image.png", "content_type": "image/png", "data": base64.b64encode(png).decode()}]}).json()["data"]
     assert sent["message"]["attachments"] and sent["message"]["attachments"][0]["file_type"] == "image"
 
 
